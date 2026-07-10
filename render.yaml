@@ -23,12 +23,6 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GROQ_API_KEY
-        sync: false
-      - key: OPENAI_API_KEY
-        sync: false
       - key: KUZU_DB_PATH
         value: /app/data/kuzu_db/rant.db
       - key: CHROMA_DB_PATH
