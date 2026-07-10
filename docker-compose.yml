@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: rant-db
+    restart: always
+    environment:
+      POSTGRES_DB: rant
+      POSTGRES_USER: rant
+      POSTGRES_PASSWORD: rantpassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rant-backend
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://neondb_owner:npg_OU7dP5oklzMI@ep-steep-cloud-at53twg3-pooler.c-9.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - KUZU_DB_PATH=/app/data/kuzu_db/rant.db
+      - CHROMA_DB_PATH=/app/data/chroma_db/rant.db
+    volumes:
+      - ./backend/data:/app/data
+    depends_on:
+      - db
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: rant-frontend
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
