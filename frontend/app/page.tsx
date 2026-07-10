@@ -88,6 +88,8 @@ interface EntityDetails {
   mentions: EntityMention[];
 }
 
+const DEFAULT_BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
+
 export default function Home() {
   // Navigation & UI States
   const [activeTab, setActiveTab] = useState<"rant" | "timeline" | "map" | "tasks" | "reflections" | "settings">("rant");
@@ -103,7 +105,7 @@ export default function Home() {
   const [chatProvider, setChatProvider] = useState("gemini");
   const [extractionProvider, setExtractionProvider] = useState("gemini");
   const [transcriptionProvider, setTranscriptionProvider] = useState("gemini");
-  const [backendUrl, setBackendUrl] = useState("http://localhost:8000/api");
+  const [backendUrl, setBackendUrl] = useState(DEFAULT_BACKEND_URL);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [user, setUser] = useState<{ id: number; name: string; email: string; avatar_url?: string | null } | null>(null);
   const [sessionToken, setSessionToken] = useState("");
@@ -165,7 +167,7 @@ export default function Home() {
       setExtractionProvider(localStorage.getItem("rant_extraction_provider") || "gemini");
       setTranscriptionProvider(localStorage.getItem("rant_transcription_provider") || "gemini");
       
-      setBackendUrl(localStorage.getItem("rant_backend_url") || "http://localhost:8000/api");
+      setBackendUrl(localStorage.getItem("rant_backend_url") || DEFAULT_BACKEND_URL);
       setTtsEnabled(localStorage.getItem("rant_tts_enabled") === "true");
       const storedToken = localStorage.getItem("rant_session_token") || "";
       setSessionToken(storedToken);
