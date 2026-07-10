@@ -3,6 +3,8 @@ from sqlalchemy.orm import Session
 from backend.app.db.postgres import get_db
 from backend.app.db.kuzu_graph import get_kuzu_db
 from backend.app.models.rant import Rant
+from backend.app.models.user import User
+from backend.app.api.auth import get_current_user
 import logging
 
 router = APIRouter(tags=["Memory Map & Entities"])
@@ -15,11 +17,14 @@ ENTITY_TABLES = ["Person", "Project", "Goal", "Organization", "Idea", "Place", "
 REL_TABLES = ["KNOWS", "WORKS_ON", "MEMBER_OF", "HAS_GOAL", "HAS_PROJECT_GOAL"]
 
 @router.get("/memory-map")
-def get_memory_map(include_episodes: bool = Query(False, description="Whether to include raw rant Episodes in the graph representation")):
+def get_memory_map(
+    include_episodes: bool = Query(False, description="Whether to include raw rant Episodes in the graph representation"),
+    user: User = Depends(get_current_user),
+):
     """
     Returns the complete knowledge graph structure (nodes & links) for graph visualization.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     nodes = []
     links = []
     
@@ -84,11 +89,11 @@ def get_memory_map(include_episodes: bool = Query(False, description="Whether to
     return {"nodes": nodes, "links": links}
 
 @router.get("/entities/{name}")
-def get_entity_details(name: str):
+def get_entity_details(name: str, user: User = Depends(get_current_user)):
     """
     Returns detailed properties, connections, and raw rants associated with an entity.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     
     # 1. Determine entity type and get description
     entity_type = None
@@ -171,14 +176,14 @@ def get_entity_details(name: str):
     }
 
 @router.get("/timeline")
-def get_timeline(db: Session = Depends(get_db)):
+def get_timeline(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """
     Returns a sorted historical feed of raw user rants.
     """
-    rants = db.query(Rant).order_by(Rant.created_at.desc()).all()
+    rants = db.query(Rant).filter(Rant.user_id == user.id).order_by(Rant.created_at.desc()).all()
     
     # Enrich timeline with the extracted entities for each rant
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     timeline = []
     
     for r in rants:

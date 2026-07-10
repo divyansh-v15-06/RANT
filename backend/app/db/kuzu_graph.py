@@ -3,19 +3,26 @@ import kuzu
 from backend.app.core.config import settings
 
 # Global Kuzu DB and connection references
-_db = None
-_conn = None
+_dbs: dict[int | None, kuzu.Database] = {}
+_conns: dict[int | None, kuzu.Connection] = {}
 
-def get_kuzu_db():
-    global _db, _conn
-    if _db is None:
-        db_path = settings.KUZU_DB_PATH
+def get_kuzu_db(user_id: int | None = None):
+    """Return an isolated graph database for a user.
+
+    The optional legacy database is retained only for local migration/debugging;
+    authenticated API paths always supply a user id.
+    """
+    if user_id not in _dbs:
+        configured_path = settings.KUZU_DB_PATH
+        db_path = configured_path if user_id is None else os.path.join(
+            os.path.dirname(configured_path), f"user_{user_id}", os.path.basename(configured_path)
+        )
         # Ensure parent directory exists
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
-        _db = kuzu.Database(db_path)
-        _conn = kuzu.Connection(_db)
-        init_kuzu_schema(_conn)
-    return _conn
+        _dbs[user_id] = kuzu.Database(db_path)
+        _conns[user_id] = kuzu.Connection(_dbs[user_id])
+        init_kuzu_schema(_conns[user_id])
+    return _conns[user_id]
 
 def init_kuzu_schema(conn: kuzu.Connection):
     """

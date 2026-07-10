@@ -32,7 +32,7 @@ def ingest_user_rant(db: Session, user_id: int, content: str, provider: str = "g
     
     # 3. Write to Kuzu Graph Database
     try:
-        conn = get_kuzu_db()
+        conn = get_kuzu_db(user_id)
         
         # Merge Episode node for this rant
         # Escaping quotes in Cypher
@@ -124,6 +124,7 @@ def ingest_user_rant(db: Session, user_id: int, content: str, provider: str = "g
         add_to_vector_store(
             doc_id=rant_id_str,
             text=content,
+            user_id=user_id,
             metadata={
                 "user_id": user_id,
                 "created_at": rant_date_str
@@ -162,7 +163,7 @@ def ingest_rant_background_task(rant_id: int, content: str, user_id: int, create
         
     # 3. Write to Kuzu Graph Database
     try:
-        conn = get_kuzu_db()
+        conn = get_kuzu_db(user_id)
         
         # Merge Episode node for this rant
         escaped_content = content.replace("'", "\\'")
@@ -242,6 +243,7 @@ def ingest_rant_background_task(rant_id: int, content: str, user_id: int, create
         add_to_vector_store(
             doc_id=rant_id_str,
             text=content,
+            user_id=user_id,
             metadata={
                 "user_id": user_id,
                 "created_at": rant_date_str

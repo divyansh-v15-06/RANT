@@ -7,14 +7,16 @@ logger = logging.getLogger(__name__)
 
 # Global client and collection references
 _chroma_client = None
-_collection = None
+_collections = {}
 
-def get_chroma_client():
-    global _chroma_client, _collection
+def get_chroma_client(user_id: int | None = None):
+    global _chroma_client
     if _chroma_client is None:
         _chroma_client = chromadb.PersistentClient(path=settings.CHROMA_DB_PATH)
-        _collection = _chroma_client.get_or_create_collection("rants")
-    return _chroma_client, _collection
+    collection_name = "rants_legacy" if user_id is None else f"rants_user_{user_id}"
+    if collection_name not in _collections:
+        _collections[collection_name] = _chroma_client.get_or_create_collection(collection_name)
+    return _chroma_client, _collections[collection_name]
 
 def get_embedding(text: str, api_key: str = None) -> list[float]:
     """
@@ -45,11 +47,11 @@ def get_embedding(text: str, api_key: str = None) -> list[float]:
         # Fallback to mock embedding
         return [0.1] * 768
 
-def add_to_vector_store(doc_id: str, text: str, metadata: dict = None, api_key: str = None):
+def add_to_vector_store(doc_id: str, text: str, user_id: int, metadata: dict = None, api_key: str = None):
     """
     Add a text document and its embedding to ChromaDB.
     """
-    _, collection = get_chroma_client()
+    _, collection = get_chroma_client(user_id)
     embedding = get_embedding(text, api_key=api_key)
     
     collection.add(
@@ -59,12 +61,12 @@ def add_to_vector_store(doc_id: str, text: str, metadata: dict = None, api_key: 
         metadatas=[metadata or {}]
     )
 
-def query_vector_store(query_text: str, n_results: int = 5, api_key: str = None) -> list[dict]:
+def query_vector_store(query_text: str, user_id: int, n_results: int = 5, api_key: str = None) -> list[dict]:
     """
     Queries ChromaDB vector database using the embedded query.
     Returns list of matches.
     """
-    _, collection = get_chroma_client()
+    _, collection = get_chroma_client(user_id)
     query_vector = get_embedding(query_text, api_key=api_key)
     
     results = collection.query(
@@ -114,11 +116,11 @@ async def get_embedding_async(text: str, api_key: str = None) -> list[float]:
         logger.error(f"Error generating embedding asynchronously via Gemini: {e}")
         return [0.1] * 768
 
-async def query_vector_store_async(query_text: str, n_results: int = 5, api_key: str = None) -> list[dict]:
+async def query_vector_store_async(query_text: str, user_id: int, n_results: int = 5, api_key: str = None) -> list[dict]:
     """
     Asynchronously queries ChromaDB using the async embedding call.
     """
-    _, collection = get_chroma_client()
+    _, collection = get_chroma_client(user_id)
     query_vector = await get_embedding_async(query_text, api_key=api_key)
     
     import asyncio

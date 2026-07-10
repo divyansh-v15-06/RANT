@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 from backend.app.core.config import settings
 from backend.app.db.postgres import engine, Base, SessionLocal
 from backend.app.models.user import User
@@ -17,23 +18,18 @@ logger = logging.getLogger(__name__)
 logger.info("Initializing relational database tables...")
 Base.metadata.create_all(bind=engine)
 
-# 2. Seed default test user if database is empty
-db = SessionLocal()
-try:
-    default_user = db.query(User).filter(User.email == "test@rant.ai").first()
-    if not default_user:
-        logger.info("Seeding default test user...")
-        default_user = User(
-            email="test@rant.ai",
-            name="Rant Explorer",
-            gemini_api_key=""
-        )
-        db.add(default_user)
-        db.commit()
-finally:
-    db.close()
+logger.info("Applying lightweight database migrations...")
+with engine.begin() as conn:
+    inspector = inspect(conn)
+    if "users" in inspector.get_table_names():
+        user_columns = {column["name"] for column in inspector.get_columns("users")}
+        if "google_id" not in user_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN google_id VARCHAR"))
+        if "avatar_url" not in user_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_id ON users (google_id)"))
 
-# 3. Warm up embedded graph and vector databases
+# 2. Warm up embedded graph and vector databases
 logger.info("Initializing Kuzu Graph Database...")
 try:
     get_kuzu_db()
@@ -46,7 +42,7 @@ try:
 except Exception as e:
     logger.error(f"ChromaDB setup error: {e}")
 
-# 4. Instantiate FastAPI App
+# 3. Instantiate FastAPI App
 app = FastAPI(
     title=settings.PROJECT_NAME,
     description="A personal AI memory operating system that continuously learns about you.",
@@ -57,7 +53,7 @@ app = FastAPI(
 # Crucial for local dev to connect React (port 3000) to FastAPI (port 8000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict to frontend domain
+    allow_origins=[origin.strip() for origin in settings.FRONTEND_ORIGINS.split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

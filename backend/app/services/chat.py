@@ -12,11 +12,11 @@ logger = logging.getLogger(__name__)
 # List of Kuzu Node tables representing entities
 ENTITY_TABLES = ["Person", "Project", "Goal", "Organization", "Idea", "Place", "Task"]
 
-async def retrieve_graph_context(query: str) -> tuple[list[str], list[str]]:
+async def retrieve_graph_context(query: str, user_id: int) -> tuple[list[str], list[str]]:
     """
     Scans the Kuzu Graph DB for entities and relationships mentioned in the query text.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user_id)
     detected_entities = []
     entities_cited = []
     
@@ -77,7 +77,7 @@ async def retrieve_graph_context(query: str) -> tuple[list[str], list[str]]:
 
     return graph_relations, entities_cited
 
-async def retrieve_memory_context(query: str, api_key: str = None) -> tuple[str, list[dict], list[str]]:
+async def retrieve_memory_context(query: str, user_id: int, api_key: str = None) -> tuple[str, list[dict], list[str]]:
     """
     Retrieves context for the user query using concurrent execution:
     1. Semantic Search (ChromaDB): Top 3 semantically relevant rants.
@@ -88,8 +88,8 @@ async def retrieve_memory_context(query: str, api_key: str = None) -> tuple[str,
       - entities_cited: List of entities used as context.
     """
     # Trigger vector search and graph search in parallel
-    sem_task = query_vector_store_async(query, n_results=3, api_key=api_key)
-    graph_task = retrieve_graph_context(query)
+    sem_task = query_vector_store_async(query, user_id=user_id, n_results=3, api_key=api_key)
+    graph_task = retrieve_graph_context(query, user_id)
     
     try:
         sem_results, (graph_relations, graph_entities) = await asyncio.gather(sem_task, graph_task)
@@ -128,13 +128,13 @@ async def retrieve_memory_context(query: str, api_key: str = None) -> tuple[str,
     formatted_context = "\n".join(context_parts)
     return formatted_context, rants_cited, entities_cited
 
-async def stream_chat_response(query: str, provider: str = "gemini", api_key: str = None):
+async def stream_chat_response(query: str, user_id: int, provider: str = "gemini", api_key: str = None):
     """
     Asynchronous generator yielding SSE events for streaming model responses (Gemini, Groq, or OpenAI).
     Includes memory citations in the final payload.
     """
     # Vector database currently always uses the Gemini embedding model
-    formatted_context, rants_cited, entities_cited = await retrieve_memory_context(query, api_key=None)
+    formatted_context, rants_cited, entities_cited = await retrieve_memory_context(query, user_id, api_key=None)
     
     # Default instruction prompt
     system_prompt = (

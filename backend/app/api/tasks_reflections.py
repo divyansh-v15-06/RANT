@@ -1,12 +1,16 @@
-from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, status, Depends
+from pydantic import BaseModel, Field
 from datetime import datetime
 from backend.app.db.kuzu_graph import get_kuzu_db
 from backend.app.db.postgres import SessionLocal
 from backend.app.models.rant import Rant
+from backend.app.models.user import User
+from backend.app.api.auth import get_current_user
 from backend.app.core.config import settings
 from google import genai
 import logging
+import json
+from google.genai import types
 
 router = APIRouter(tags=["Tasks & Reflections"])
 logger = logging.getLogger(__name__)
@@ -18,11 +22,11 @@ class TaskUpdate(BaseModel):
     status: str
 
 @router.get("/tasks")
-def list_tasks():
+def list_tasks(user: User = Depends(get_current_user)):
     """
     Lists all tasks (open loops) stored in the knowledge graph.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     tasks = []
     try:
         res = conn.execute("MATCH (t:Task) RETURN t.name, t.status, t.created_at")
@@ -42,11 +46,11 @@ def list_tasks():
     return tasks
 
 @router.post("/tasks")
-def create_task(payload: TaskCreate):
+def create_task(payload: TaskCreate, user: User = Depends(get_current_user)):
     """
     Manually creates a new Task node in the knowledge graph.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Task name cannot be empty")
@@ -65,11 +69,11 @@ def create_task(payload: TaskCreate):
         raise HTTPException(status_code=500, detail="Failed to write task to graph")
 
 @router.put("/tasks/{name}")
-def update_task_status(name: str, payload: TaskUpdate):
+def update_task_status(name: str, payload: TaskUpdate, user: User = Depends(get_current_user)):
     """
     Updates the status (e.g. 'completed', 'pending') of a Task node.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     escaped_name = name.replace("'", "\\'")
     status_val = payload.status.strip()
     
@@ -81,11 +85,11 @@ def update_task_status(name: str, payload: TaskUpdate):
         raise HTTPException(status_code=500, detail="Failed to update task in graph")
 
 @router.delete("/tasks/{name}")
-def delete_task(name: str):
+def delete_task(name: str, user: User = Depends(get_current_user)):
     """
     Deletes a Task node and its associated relationship edges from the graph.
     """
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     escaped_name = name.replace("'", "\\'")
     
     try:
@@ -100,7 +104,7 @@ def delete_task(name: str):
         raise HTTPException(status_code=500, detail="Failed to delete task from graph")
 
 @router.get("/reflections")
-def get_reflections():
+def get_reflections(user: User = Depends(get_current_user)):
     """
     The Reflection Engine analyzes graph statistics and recent rants
     to synthesize behavioral, focus, and productivity insights using Gemini.
@@ -108,13 +112,13 @@ def get_reflections():
     # 1. Fetch recent rants context
     db = SessionLocal()
     try:
-        recent_rants = db.query(Rant).order_by(Rant.created_at.desc()).limit(15).all()
+        recent_rants = db.query(Rant).filter(Rant.user_id == user.id).order_by(Rant.created_at.desc()).limit(15).all()
         rant_texts = [f"- [{r.created_at.strftime('%Y-%m-%d')}]: {r.content}" for r in recent_rants]
     finally:
         db.close()
         
     # 2. Fetch some Kuzu statistics
-    conn = get_kuzu_db()
+    conn = get_kuzu_db(user.id)
     stats = {}
     for table in ["Person", "Project", "Goal", "Idea", "Task"]:
         try:

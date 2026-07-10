@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Header
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from google.oauth2 import id_token
@@ -23,7 +23,7 @@ class UserProfile(BaseModel):
     email: str
     name: str | None
     avatar_url: str | None
-    session_token: str
+    session_token: str | None = None
 
     class Config:
         from_attributes = True
@@ -49,6 +49,29 @@ def verify_session_token(token: str) -> dict | None:
         return None
     except jwt.InvalidTokenError:
         return None
+
+
+def get_current_user(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> User:
+    """Resolve and validate the account attached to a Bearer session token."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    payload = verify_session_token(authorization.removeprefix("Bearer ").strip())
+    if not payload or not payload.get("sub"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
+
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session subject")
+
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session user no longer exists")
+    return user
 
 
 @router.post("/google", response_model=UserProfile)
@@ -81,6 +104,11 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
     email = id_info.get("email", "")
     name = id_info.get("name", "")
     avatar_url = id_info.get("picture", None)
+    if not email or not id_info.get("email_verified", False):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email must be verified",
+        )
 
     # Upsert: find by google_id first, then by email (for existing mock users)
     user = db.query(User).filter(User.google_id == google_sub).first()
@@ -119,10 +147,6 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserProfile)
-def get_me(
-    db: Session = Depends(get_db),
-    authorization: str | None = None
-):
-    """Verify session token and return current user profile."""
-    from fastapi import Header
-    raise HTTPException(status_code=501, detail="Use Authorization header")
+def get_me(user: User = Depends(get_current_user)):
+    """Return the profile attached to the current valid session."""
+    return UserProfile(id=user.id, email=user.email, name=user.name, avatar_url=user.avatar_url)

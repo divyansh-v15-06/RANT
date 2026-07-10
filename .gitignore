@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+data/
+test_db
+__pycache__/
+*.pyc
+frontend/.next/
+frontend/node_modules/

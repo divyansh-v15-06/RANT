@@ -2,6 +2,8 @@ from fastapi import APIRouter, HTTPException, status, Header, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from backend.app.services.chat import stream_chat_response
+from backend.app.api.auth import get_current_user
+from backend.app.models.user import User
 import logging
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -16,7 +18,8 @@ def chat_endpoint(
     x_chat_provider: str | None = Header(default="gemini"),
     x_gemini_key: str | None = Header(default=None),
     x_groq_key: str | None = Header(default=None),
-    x_openai_key: str | None = Header(default=None)
+    x_openai_key: str | None = Header(default=None),
+    user: User = Depends(get_current_user),
 ):
     if not payload.query.strip():
         raise HTTPException(
@@ -37,7 +40,7 @@ def chat_endpoint(
     try:
         # Returns a StreamingResponse with server-sent event formatting
         return StreamingResponse(
-            stream_chat_response(payload.query, provider=chat_provider, api_key=active_key),
+            stream_chat_response(payload.query, user_id=user.id, provider=chat_provider, api_key=active_key),
             media_type="text/event-stream"
         )
     except Exception as e:

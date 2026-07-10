@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     # Get your Client ID from: console.cloud.google.com → APIs & Services → Credentials
     GOOGLE_CLIENT_ID: str = Field(default="", validation_alias="GOOGLE_CLIENT_ID")
     GOOGLE_CLIENT_SECRET: str = Field(default="", validation_alias="GOOGLE_CLIENT_SECRET")
+    FRONTEND_ORIGINS: str = Field(default="http://localhost:3000", validation_alias="FRONTEND_ORIGINS")
     
     class Config:
         env_file = ".env"

@@ -487,10 +487,29 @@ The same application works with either storage backend.
 
 1. Sign in with Google.
 2. Enter your Gemini API key.
-3. Choose a storage mode (Cloud or Bring Your Own Database).
-4. Start ranting.
-5. Chat naturally.
-6. Rant remembers everything.
+3. Start ranting.
+4. Chat naturally.
+5. Rant remembers everything.
+
+## Google OAuth setup
+
+Create a **Web application** OAuth client in Google Cloud Console and add your
+local and production URLs to its authorized JavaScript origins. Configure the
+same client ID in both applications:
+
+```env
+# backend/.env or repository .env
+GOOGLE_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
+JWT_SECRET=replace-with-a-long-random-secret
+
+# frontend/.env.local
+NEXT_PUBLIC_GOOGLE_CLIENT_ID=your-web-client-id.apps.googleusercontent.com
+```
+
+`NEXT_PUBLIC_GOOGLE_CLIENT_ID` is intentionally public: Google requires the
+browser client ID to render its sign-in button. Do not expose the JWT secret or
+any model-provider API key. Every authenticated account receives isolated
+Postgres rants, Kùzu graph storage, and Chroma vector storage.
 
 ---
 

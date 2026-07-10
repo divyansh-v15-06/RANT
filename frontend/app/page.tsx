@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { CredentialResponse, GoogleLogin } from "@react-oauth/google";
 import { 
   Mic, 
   Send, 
@@ -13,10 +14,8 @@ import {
   Volume2, 
   VolumeX, 
   X, 
-  ChevronRight, 
   Plus, 
   Trash2, 
-  HelpCircle,
   FileText,
   Calendar,
   AlertCircle
@@ -69,12 +68,32 @@ interface ChatMessage {
   };
 }
 
+interface EntityConnection {
+  relation: string;
+  name: string;
+  type: string;
+}
+
+interface EntityMention {
+  date: string;
+  rant_id: string | number;
+  content: string;
+}
+
+interface EntityDetails {
+  name: string;
+  type: string;
+  properties?: Record<string, string | number | boolean | null | undefined>;
+  connections: EntityConnection[];
+  mentions: EntityMention[];
+}
+
 export default function Home() {
   // Navigation & UI States
   const [activeTab, setActiveTab] = useState<"rant" | "timeline" | "map" | "tasks" | "reflections" | "settings">("rant");
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
-  const [entityDetails, setEntityDetails] = useState<any>(null);
+  const [entityDetails, setEntityDetails] = useState<EntityDetails | null>(null);
   
   // Settings (Stored in LocalStorage)
   const [geminiKey, setGeminiKey] = useState("");
@@ -86,8 +105,8 @@ export default function Home() {
   const [transcriptionProvider, setTranscriptionProvider] = useState("gemini");
   const [backendUrl, setBackendUrl] = useState("http://localhost:8000/api");
   const [ttsEnabled, setTtsEnabled] = useState(false);
-  const [dbUrl, setDbUrl] = useState("");
-  const [user, setUser] = useState<{ name: string; email: string } | null>(null);
+  const [user, setUser] = useState<{ id: number; name: string; email: string; avatar_url?: string | null } | null>(null);
+  const [sessionToken, setSessionToken] = useState("");
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   
   // Onboarding Stage States
@@ -124,7 +143,6 @@ export default function Home() {
   // Graph Search & Physics Ref
   const [searchNodeQuery, setSearchNodeQuery] = useState("");
   const graphContainerRef = useRef<SVGSVGElement>(null);
-  const requestRef = useRef<number | null>(null);
   
   // Web Audio MediaRecorder Reference
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -149,20 +167,18 @@ export default function Home() {
       
       setBackendUrl(localStorage.getItem("rant_backend_url") || "http://localhost:8000/api");
       setTtsEnabled(localStorage.getItem("rant_tts_enabled") === "true");
-      setDbUrl(localStorage.getItem("rant_database_url") || "");
-      
+      const storedToken = localStorage.getItem("rant_session_token") || "";
+      setSessionToken(storedToken);
       const storedUser = localStorage.getItem("rant_user");
       if (storedUser) {
         try {
           setUser(JSON.parse(storedUser));
-        } catch (e) {}
+        } catch {}
       }
       
-      // Onboarding checks: need at least one key for any provider, or a key for the active provider
-      const hasAnyKey = storedKey || storedGroqKey || storedOpenaiKey;
-      if (!hasAnyKey) {
+      if (!storedToken || !storedUser) {
         setOnboardingStage('auth');
-      } else if (!storedUser) {
+      } else if (!storedKey && !storedGroqKey && !storedOpenaiKey) {
         setOnboardingStage('profile');
       } else {
         setOnboardingStage('none');
@@ -180,7 +196,7 @@ export default function Home() {
   }, []);
 
   // Construct dynamic request headers based on active settings
-  const getHeaders = (): HeadersInit => {
+  const getHeaders = (): Record<string, string> => {
     const headers: Record<string, string> = {
       // Per-task provider headers — each task uses its best AI independently
       "X-Chat-Provider": chatProvider || "gemini",
@@ -190,9 +206,14 @@ export default function Home() {
     if (geminiKey) headers["X-Gemini-Key"] = geminiKey;
     if (groqKey) headers["X-Groq-Key"] = groqKey;
     if (openaiKey) headers["X-OpenAI-Key"] = openaiKey;
-    if (dbUrl) headers["X-Database-Url"] = dbUrl;
+    if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
     return headers;
   };
+
+  const getJsonHeaders = (): Record<string, string> => ({
+    "Content-Type": "application/json",
+    ...getHeaders(),
+  });
 
   // Fetch all core datasets from FastAPI backend
   const refreshAllData = async () => {
@@ -235,7 +256,7 @@ export default function Home() {
   // Trigger data reload on active tab change or graph setting change
   useEffect(() => {
     refreshAllData();
-  }, [backendUrl, activeTab, includeEpisodes, geminiKey, groqKey, openaiKey, chatProvider, extractionProvider, transcriptionProvider, dbUrl]);
+  }, [backendUrl, activeTab, includeEpisodes, geminiKey, groqKey, openaiKey, chatProvider, extractionProvider, transcriptionProvider, sessionToken]);
 
   // Auto-scroll chat feed to bottom on new messages or when chat opens
   useEffect(() => {
@@ -345,10 +366,7 @@ export default function Home() {
     try {
       const res = await fetch(`${backendUrl}/rants`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getHeaders() as any
-        },
+        headers: getJsonHeaders(),
         body: JSON.stringify({ content: rantText })
       });
       
@@ -474,7 +492,7 @@ export default function Home() {
       });
       
       // Verify differences to prevent infinite small jiggles
-      let totalVelocity = updatedNodes.reduce((acc, curr) => acc + Math.abs(curr.vx!) + Math.abs(curr.vy!), 0);
+      const totalVelocity = updatedNodes.reduce((acc, curr) => acc + Math.abs(curr.vx!) + Math.abs(curr.vy!), 0);
       if (totalVelocity > 0.05) {
         setGraphNodes(updatedNodes);
       }
@@ -493,10 +511,7 @@ export default function Home() {
     try {
       const res = await fetch(`${backendUrl}/tasks`, {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          ...getHeaders() as any
-        },
+        headers: getJsonHeaders(),
         body: JSON.stringify({ name: newTaskName })
       });
       if (res.ok) {
@@ -513,10 +528,7 @@ export default function Home() {
     try {
       const res = await fetch(`${backendUrl}/tasks/${encodeURIComponent(name)}`, {
         method: "PUT",
-        headers: { 
-          "Content-Type": "application/json",
-          ...getHeaders() as any
-        },
+        headers: getJsonHeaders(),
         body: JSON.stringify({ status: newStatus })
       });
       if (res.ok) {
@@ -577,10 +589,7 @@ export default function Home() {
     try {
       const res = await fetch(`${backendUrl}/chat`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getHeaders() as any
-        },
+        headers: getJsonHeaders(),
         body: JSON.stringify({ query: userMessageText })
       });
 
@@ -655,7 +664,6 @@ export default function Home() {
     localStorage.setItem("rant_transcription_provider", transcriptionProvider);
     localStorage.setItem("rant_backend_url", backendUrl);
     localStorage.setItem("rant_tts_enabled", String(ttsEnabled));
-    localStorage.setItem("rant_database_url", dbUrl);
     alert(`Settings saved!\nChat: ${chatProvider} | Extraction: ${extractionProvider} | Transcription: ${transcriptionProvider}`);
     refreshAllData();
   };
@@ -676,14 +684,40 @@ export default function Home() {
   };
 
   // --- Onboarding Handlers ---
-  const handleOnboardAuthSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!geminiKey.trim()) {
-      alert("Please enter a valid Google Gemini API Key.");
-      return;
+  const handleGoogleCredential = async (credentialResponse: CredentialResponse) => {
+    if (!credentialResponse.credential) return;
+    setIsAuthenticating(true);
+    try {
+      const res = await fetch(`${backendUrl}/auth/google`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential: credentialResponse.credential }),
+      });
+      const profile = await res.json();
+      if (!res.ok) throw new Error(profile.detail || "Google sign-in failed");
+
+      const authenticatedUser = { id: profile.id, name: profile.name || profile.email, email: profile.email, avatar_url: profile.avatar_url };
+      setUser(authenticatedUser);
+      setSessionToken(profile.session_token);
+      setOnboardName(authenticatedUser.name);
+      localStorage.setItem("rant_user", JSON.stringify(authenticatedUser));
+      localStorage.setItem("rant_session_token", profile.session_token);
+      setOnboardingStage(geminiKey || groqKey || openaiKey ? "none" : "profile");
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Google sign-in failed");
+    } finally {
+      setIsAuthenticating(false);
     }
-    localStorage.setItem("gemini_api_key", geminiKey);
-    setOnboardingStage('profile');
+  };
+
+  const handleGoogleError = () => alert("Google sign-in was cancelled or could not be completed.");
+
+  const signOut = () => {
+    setUser(null);
+    setSessionToken("");
+    localStorage.removeItem("rant_user");
+    localStorage.removeItem("rant_session_token");
+    setOnboardingStage("auth");
   };
 
   const handleStartOnboardIntroRecording = async () => {
@@ -751,18 +785,11 @@ export default function Home() {
     }
     
     setIsIngesting(true);
-    const mockUser = { name: onboardName, email: `${onboardName.toLowerCase().replace(/\s+/g, '')}@rant.ai` };
-    setUser(mockUser);
-    localStorage.setItem("rant_user", JSON.stringify(mockUser));
-    
     const introText = onboardIntro.trim() || `Hello, my name is ${onboardName}. I am setting up my Rant memory operating system.`;
     try {
       await fetch(`${backendUrl}/rants`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getHeaders() as any
-        },
+        headers: getJsonHeaders(),
         body: JSON.stringify({ content: introText })
       });
       
@@ -779,56 +806,34 @@ export default function Home() {
 
   if (onboardingStage !== 'none') {
     return (
-      <div className="flex items-center justify-center min-h-screen w-screen bg-[#090a10] text-white p-6 relative font-sans">
-        {/* Glow effect */}
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-[120px] pointer-events-none animate-pulse"></div>
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-blue-600/10 rounded-full blur-[120px] pointer-events-none animate-pulse"></div>
+      <div className="app-shell flex items-center justify-center min-h-screen w-screen text-white p-6 relative font-sans overflow-hidden">
+        <div className="aurora-field"></div>
+        <div className="noise-overlay"></div>
 
-        <div className="w-full max-w-md glass-panel border border-[#ffffff0a] rounded-3xl p-8 shadow-2xl relative z-10 space-y-6">
+        <div className="w-full max-w-md glass-panel border border-[#ffffff0a] rounded-[2rem] p-8 shadow-2xl relative z-10 space-y-6 soft-reveal">
           <div className="flex items-center gap-3 justify-center mb-2">
-            <div className="w-12 h-12 rounded-2xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
+            <div className="w-12 h-12 rounded-2xl record-orb flex items-center justify-center">
               <Mic className="w-6 h-6 text-white" />
             </div>
             <div className="text-left">
-              <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-white via-violet-200 to-violet-400 bg-clip-text text-transparent">Rant</h1>
+              <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-white via-cyan-100 to-violet-300 bg-clip-text text-transparent">Rant</h1>
               <p className="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">Memory Operating System</p>
             </div>
           </div>
 
           {onboardingStage === 'auth' ? (
-            <form onSubmit={handleOnboardAuthSubmit} className="space-y-6">
+            <div className="space-y-6">
               <div className="text-center space-y-1.5">
-                <h2 className="text-lg font-bold text-white">Initialize Memory System</h2>
-                <p className="text-xs text-zinc-500">Provide your Google Gemini API Key to establish semantic vectors and extraction models.</p>
+                <h2 className="text-lg font-bold text-white">Sign in to Rant</h2>
+                <p className="text-xs text-zinc-500">Your memories are private and tied to your Google account.</p>
               </div>
-
-              <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Google Gemini API Key</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="AIzaSy..."
-                    value={geminiKey}
-                    onChange={(e) => setGeminiKey(e.target.value)}
-                    className="w-full px-4 py-3 bg-white/[0.02] border border-[#ffffff0c] rounded-xl outline-none focus:border-violet-500 text-white text-sm"
-                  />
-                  <p className="text-[11px] text-zinc-500">
-                    Get a free API key from{" "}
-                    <a href="https://aistudio.google.com/" target="_blank" rel="noreferrer" className="text-violet-400 hover:underline">
-                      Google AI Studio
-                    </a>.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3.5 bg-violet-600 hover:bg-violet-500 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-violet-600/25"
-              >
-                Authenticate & Setup
-              </button>
-            </form>
+              {process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ? (
+                <div className="flex justify-center"><GoogleLogin onSuccess={handleGoogleCredential} onError={handleGoogleError} /></div>
+              ) : (
+                <p className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">Google sign-in is not configured. Set NEXT_PUBLIC_GOOGLE_CLIENT_ID and restart the frontend.</p>
+              )}
+              {isAuthenticating && <p className="text-center text-xs text-zinc-500">Signing you in…</p>}
+            </div>
           ) : (
             <form onSubmit={handleOnboardProfileSubmit} className="space-y-6">
               <div className="text-center space-y-1.5">
@@ -903,18 +908,20 @@ export default function Home() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#090a10] text-[#f3f4f6]">
+    <div className="app-shell flex h-screen w-screen overflow-hidden text-[#f3f4f6]">
+      <div className="aurora-field"></div>
+      <div className="noise-overlay"></div>
       
       {/* 🚀 LEFT NAVIGATION BAR */}
       <aside className="w-64 glass-panel border-r border-[#ffffff12] flex flex-col justify-between h-full select-none z-10">
         <div>
           {/* Logo Header */}
           <div className="p-6 flex items-center gap-3 border-b border-[#ffffff0a]">
-            <div className="w-10 h-10 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
+            <div className="w-10 h-10 rounded-xl record-orb flex items-center justify-center">
               <Mic className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-xl font-bold tracking-tight bg-gradient-to-r from-white via-violet-200 to-violet-400 bg-clip-text text-transparent">Rant</h1>
+              <h1 className="text-xl font-bold tracking-tight bg-gradient-to-r from-white via-cyan-100 to-violet-300 bg-clip-text text-transparent">Rant</h1>
               <p className="text-xs text-zinc-500 font-medium">Memory Operating System</p>
             </div>
           </div>
@@ -924,9 +931,9 @@ export default function Home() {
             <button
               id="nav-rant-btn"
               onClick={() => setActiveTab("rant")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "rant" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -937,9 +944,9 @@ export default function Home() {
             <button
               id="nav-timeline-btn"
               onClick={() => setActiveTab("timeline")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "timeline" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -950,9 +957,9 @@ export default function Home() {
             <button
               id="nav-map-btn"
               onClick={() => setActiveTab("map")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "map" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -963,9 +970,9 @@ export default function Home() {
             <button
               id="nav-tasks-btn"
               onClick={() => setActiveTab("tasks")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "tasks" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -981,9 +988,9 @@ export default function Home() {
             <button
               id="nav-reflections-btn"
               onClick={() => setActiveTab("reflections")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "reflections" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -994,9 +1001,9 @@ export default function Home() {
             <button
               id="nav-settings-btn"
               onClick={() => setActiveTab("settings")}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`nav-pill w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
                 activeTab === "settings" 
-                  ? "bg-violet-600/15 text-violet-400 border border-violet-500/15 shadow-inner" 
+                  ? "bg-violet-500/18 text-violet-100 border border-violet-400/25 shadow-inner shadow-violet-950/40" 
                   : "text-zinc-400 hover:text-white hover:bg-white/[0.03] border border-transparent"
               }`}
             >
@@ -1009,19 +1016,17 @@ export default function Home() {
         {/* User / API Info Footer */}
         <div className="p-4 border-t border-[#ffffff0a] bg-black/10 flex flex-col gap-2">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-violet-600 to-blue-500 flex items-center justify-center text-xs font-bold text-white shadow-md">
-              RE
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-zinc-300">test@rant.ai</p>
-              <p className="text-xs text-zinc-500">Developer Profile</p>
+            {user?.avatar_url ? <img src={user.avatar_url} alt="" className="w-8 h-8 rounded-full" /> : <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-violet-600 to-blue-500 flex items-center justify-center text-xs font-bold text-white shadow-md">{user?.name?.charAt(0) || "R"}</div>}
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-zinc-300">{user?.email || "Sign in required"}</p>
+              <p className="text-xs text-zinc-500">{user?.name || "Private memory account"}</p>
             </div>
           </div>
           
           <button 
             id="open-chat-panel-btn"
             onClick={() => setIsChatOpen(true)}
-            className="w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white rounded-xl text-xs font-semibold shadow-md shadow-violet-600/10 transition-all"
+            className="clay-button w-full mt-2 flex items-center justify-center gap-2 px-3 py-2.5 bg-gradient-to-r from-violet-600 via-fuchsia-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white rounded-xl text-xs font-semibold shadow-md shadow-violet-600/10 transition-all"
           >
             <MessageSquare className="w-3.5 h-3.5" />
             <span>Chat with Memory</span>
@@ -1030,7 +1035,7 @@ export default function Home() {
       </aside>
 
       {/* 💻 MAIN DASHBOARD VIEWPORT */}
-      <main className="flex-1 flex flex-col overflow-hidden relative">
+      <main className="flex-1 flex flex-col overflow-hidden relative z-10">
         <header className="p-6 border-b border-[#ffffff0a] flex justify-between items-center bg-black/10 backdrop-blur-md">
           <h2 className="text-xl font-bold tracking-tight text-white capitalize">
             {activeTab === "rant" ? "Hold to Rant" : activeTab === "map" ? "Memory Graph Map" : activeTab === "timeline" ? "Memory Timeline Feed" : activeTab}
@@ -1065,12 +1070,32 @@ export default function Home() {
           
           {/* TAB 1: HOLD TO RANT */}
           {activeTab === "rant" && (
-            <div className="max-w-3xl mx-auto flex flex-col items-center gap-8 py-4">
-              <div className="text-center space-y-2 max-w-lg">
-                <h3 className="text-2xl font-bold text-white">Capture Your Thoughts</h3>
-                <p className="text-sm text-zinc-400 leading-relaxed">
-                  Press and hold the microphone button to dictate naturally. Speech is automatically saved, parsed into entities, and indexed in your long-term memory graph.
-                </p>
+            <div className="max-w-4xl mx-auto flex flex-col items-center gap-8 py-4 soft-reveal">
+              <div className="text-center space-y-4 max-w-2xl">
+                <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-cyan-400/15 bg-cyan-400/5 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-cyan-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.85)]"></span>
+                  Private memory capture
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-3xl font-bold text-white">Capture the thought before it evaporates.</h3>
+                  <p className="text-sm text-zinc-400 leading-relaxed">
+                    Talk naturally or write a raw note. Rant turns it into timeline, entities, tasks, and graph memory under your account.
+                  </p>
+                </div>
+                <div className="grid grid-cols-3 gap-3 text-left">
+                  <div className="metal-card rounded-2xl p-3">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Timeline</span>
+                    <p className="mt-1 text-xl font-bold text-white">{timeline.length}</p>
+                  </div>
+                  <div className="metal-card rounded-2xl p-3">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Nodes</span>
+                    <p className="mt-1 text-xl font-bold text-white">{graphNodes.length}</p>
+                  </div>
+                  <div className="metal-card rounded-2xl p-3">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Open loops</span>
+                    <p className="mt-1 text-xl font-bold text-white">{tasks.filter(t => t.status === "pending").length}</p>
+                  </div>
+                </div>
               </div>
 
               {/* Glowing Recording Button Component */}
@@ -1081,10 +1106,11 @@ export default function Home() {
                   onMouseUp={handleStopRecording}
                   onTouchStart={handleStartRecording}
                   onTouchEnd={handleStopRecording}
-                  className={`w-28 h-28 rounded-full flex items-center justify-center transition-all duration-300 shadow-xl border cursor-pointer ${
+                  data-recording={isRecording}
+                  className={`record-orb w-32 h-32 rounded-full flex items-center justify-center transition-all duration-300 border cursor-pointer ${
                     isRecording 
-                      ? "bg-red-500 border-red-400 pulsing-record" 
-                      : "bg-violet-600 hover:bg-violet-500 border-violet-500 shadow-violet-600/10 hover:shadow-violet-600/30"
+                      ? "border-red-300/70 pulsing-record" 
+                      : "border-violet-300/30 hover:scale-[1.03]"
                   }`}
                 >
                   <Mic className="w-10 h-10 text-white" />
@@ -1096,7 +1122,7 @@ export default function Home() {
 
               {/* Text Area & Submit Form */}
               <form onSubmit={handleRantSubmit} className="w-full space-y-4">
-                <div className="relative rounded-2xl border border-[#ffffff0c] bg-white/[0.02] p-4 focus-within:border-violet-500/50 focus-within:ring-2 focus-within:ring-violet-500/10 transition-all duration-200">
+                <div className="relative rounded-[1.6rem] border border-[#ffffff0c] bg-white/[0.035] p-5 focus-within:border-violet-400/50 focus-within:ring-2 focus-within:ring-violet-500/10 transition-all duration-200 glass-card">
                   <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider mb-2 block">Transcription / Rant Text</label>
                   <textarea
                     id="rant-text-input"
@@ -1129,7 +1155,7 @@ export default function Home() {
                     className={`flex items-center gap-2 px-6 py-3 rounded-xl font-bold transition-all ${
                       isIngesting || !rantText.trim()
                         ? "bg-zinc-800 text-zinc-600 cursor-not-allowed border border-[#ffffff04]"
-                        : "bg-white text-black hover:bg-zinc-200 shadow-lg cursor-pointer"
+                        : "clay-button bg-white text-black hover:bg-zinc-200 shadow-lg cursor-pointer"
                     }`}
                   >
                     {isIngesting ? (
@@ -1165,10 +1191,10 @@ export default function Home() {
 
           {/* TAB 2: TIMELINE FEED */}
           {activeTab === "timeline" && (
-            <div className="max-w-4xl mx-auto space-y-6">
+            <div className="max-w-4xl mx-auto space-y-6 soft-reveal">
               {timeline.length === 0 ? (
-                <div className="text-center py-16 border border-dashed border-[#ffffff0e] rounded-2xl p-8 bg-white/[0.01]">
-                  <BookOpen className="w-12 h-12 text-zinc-600 mx-auto mb-4" />
+                <div className="text-center py-16 border border-dashed border-[#ffffff14] rounded-[1.6rem] p-8 bg-white/[0.025] metal-card">
+                  <BookOpen className="w-12 h-12 text-violet-300/60 mx-auto mb-4" />
                   <h4 className="text-lg font-semibold text-zinc-300">No Rants Logged</h4>
                   <p className="text-sm text-zinc-500 mt-1 max-w-sm mx-auto">
                     Speak or write down some memories in the Rant tab to start compiling your historical timeline!
@@ -1187,7 +1213,7 @@ export default function Home() {
                     });
                     
                     return (
-                      <div key={rant.id} className="relative group">
+                      <div key={rant.id} id={`timeline-rant-${rant.id}`} className="relative group scroll-mt-24">
                         {/* Timeline node bullet */}
                         <span className="absolute -left-12 top-1.5 w-7 h-7 rounded-full bg-[#090a10] border border-zinc-700 flex items-center justify-center group-hover:border-violet-500 transition-colors">
                           <Calendar className="w-3.5 h-3.5 text-zinc-500 group-hover:text-violet-400" />
@@ -1228,9 +1254,9 @@ export default function Home() {
 
           {/* TAB 3: MEMORY GRAPH MAP */}
           {activeTab === "map" && (
-            <div className="max-w-5xl mx-auto flex flex-col gap-4">
+            <div className="max-w-5xl mx-auto flex flex-col gap-4 soft-reveal">
               {/* Toolbar Controls */}
-              <div className="flex flex-wrap justify-between items-center gap-4 p-4 glass-panel border border-[#ffffff0a] rounded-2xl">
+              <div className="flex flex-wrap justify-between items-center gap-4 p-4 glass-panel border border-[#ffffff0a] rounded-[1.4rem]">
                 <div className="flex items-center gap-4">
                   <input
                     type="text"
@@ -1256,10 +1282,10 @@ export default function Home() {
               </div>
 
               {/* SVG Interactive Canvas */}
-              <div className="w-full h-[500px] border border-[#ffffff08] bg-[#0c0d15] rounded-2xl overflow-hidden relative shadow-inner">
+              <div className="w-full h-[500px] border border-[#ffffff08] bg-[#0c0d15] rounded-[1.6rem] overflow-hidden relative shadow-inner metal-card">
                 {graphNodes.length === 0 ? (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-8 bg-[#0c0d15]">
-                    <Network className="w-12 h-12 text-zinc-700 mb-2 animate-pulse" />
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-8 bg-[#0c0d15]/80">
+                    <Network className="w-12 h-12 text-cyan-300/40 mb-2 animate-pulse" />
                     <h5 className="text-zinc-400 font-semibold">Graph database is empty</h5>
                     <p className="text-sm text-zinc-600 mt-1">Add rants containing people, projects or goals to generate relations.</p>
                   </div>
@@ -1402,8 +1428,8 @@ export default function Home() {
 
           {/* TAB 4: OPEN LOOPS */}
           {activeTab === "tasks" && (
-            <div className="max-w-3xl mx-auto space-y-6">
-              <div className="p-6 glass-panel border border-[#ffffff0a] rounded-2xl">
+            <div className="max-w-3xl mx-auto space-y-6 soft-reveal">
+              <div className="p-6 glass-panel border border-[#ffffff0a] rounded-[1.6rem]">
                 <h3 className="text-lg font-bold text-white mb-2">Automated Task Board (Open Loops)</h3>
                 <p className="text-sm text-zinc-400 mb-6">
                   Rant automatically flags and extracts promises or tasks you casually mention in your voice dictations. Complete them here to close the loop!
@@ -1421,7 +1447,7 @@ export default function Home() {
                   <button
                     id="add-task-btn"
                     type="submit"
-                    className="px-5 py-3 bg-white text-black font-bold rounded-xl text-sm flex items-center gap-2 hover:bg-zinc-200 cursor-pointer"
+                    className="clay-button px-5 py-3 bg-white text-black font-bold rounded-xl text-sm flex items-center gap-2 hover:bg-zinc-200 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Add Task</span>
@@ -1476,7 +1502,7 @@ export default function Home() {
 
           {/* TAB 5: REFLECTION ENGINE */}
           {activeTab === "reflections" && (
-            <div className="max-w-4xl mx-auto space-y-6">
+            <div className="max-w-4xl mx-auto space-y-6 soft-reveal">
               {/* Insight Cards */}
               <div className="space-y-4">
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
@@ -1488,7 +1514,7 @@ export default function Home() {
                   {reflection.insights.map((insight, idx) => (
                     <div 
                       key={idx}
-                      className="p-6 rounded-2xl glass-card border border-[#ffffff0a] flex flex-col justify-between"
+                      className="p-6 rounded-[1.4rem] glass-card border border-[#ffffff0a] flex flex-col justify-between"
                     >
                       <p className="text-zinc-300 text-sm leading-relaxed" dangerouslySetInnerHTML={{ __html: insight }} />
                       <span className="text-[10px] font-bold text-violet-400 uppercase tracking-widest mt-4">Reflection #{idx+1}</span>
@@ -1498,7 +1524,7 @@ export default function Home() {
               </div>
 
               {/* Stats & Knowledge Summary */}
-              <div className="p-6 glass-panel border border-[#ffffff0a] rounded-2xl space-y-4">
+              <div className="p-6 glass-panel border border-[#ffffff0a] rounded-[1.6rem] space-y-4">
                 <h4 className="text-sm font-bold text-white uppercase tracking-wider">Memory Graph Composition</h4>
                 
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
@@ -1515,8 +1541,8 @@ export default function Home() {
 
           {/* TAB 6: SETTINGS */}
           {activeTab === "settings" && (
-            <div className="max-w-2xl mx-auto">
-              <form onSubmit={saveSettings} className="p-6 glass-panel border border-[#ffffff0a] rounded-2xl space-y-6">
+            <div className="max-w-2xl mx-auto soft-reveal">
+              <form onSubmit={saveSettings} className="p-6 glass-panel border border-[#ffffff0a] rounded-[1.6rem] space-y-6">
                 <div>
                   <h3 className="text-lg font-bold text-white mb-1">System Settings</h3>
                   <p className="text-sm text-zinc-500">Configure your storage endpoints, AI models, and speech engine parameters.</p>
@@ -1524,7 +1550,7 @@ export default function Home() {
 
                 <div className="space-y-4">
                   {/* Smart Mode Preset */}
-                  <div className="p-4 rounded-2xl bg-gradient-to-br from-violet-500/10 to-orange-500/5 border border-violet-500/20 space-y-3">
+                  <div className="p-4 rounded-[1.3rem] bg-gradient-to-br from-violet-500/10 via-fuchsia-500/5 to-cyan-500/5 border border-violet-500/20 space-y-3 metal-card">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-sm font-bold text-white">⚡ Smart Mode — Best of All</p>
@@ -1655,20 +1681,7 @@ export default function Home() {
                     />
                   </div>
 
-                  {/* Database Target URL */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Bring Your Own Database (X-Database-Url)</label>
-                    <input
-                      type="text"
-                      placeholder="postgresql://user:password@host:port/dbname"
-                      value={dbUrl}
-                      onChange={(e) => setDbUrl(e.target.value)}
-                      className="w-full px-4 py-3 bg-white/[0.02] border border-[#ffffff0c] rounded-xl outline-none focus:border-violet-500 text-white text-sm"
-                    />
-                    <p className="text-[11px] text-zinc-500">Overrides the default relational database. Supports hosted Neon, Supabase, or any PostgreSQL connection.</p>
-                  </div>
-
-                  {/* Google Account Mock OAuth Integration */}
+                  {/* Google Account */}
                   <div className="p-4 rounded-xl bg-white/[0.01] border border-[#ffffff04] space-y-3">
                     <div className="flex flex-col">
                       <span className="text-sm font-semibold text-zinc-200">Google Account Sync</span>
@@ -1677,9 +1690,7 @@ export default function Home() {
                     {user ? (
                       <div className="flex items-center justify-between p-3 bg-white/[0.02] border border-[#ffffff06] rounded-xl">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-full bg-violet-600/30 border border-violet-500/30 flex items-center justify-center font-bold text-violet-400 text-xs">
-                            {user.name.charAt(0)}
-                          </div>
+                          {user.avatar_url ? <img src={user.avatar_url} alt="" className="w-8 h-8 rounded-full" /> : <div className="w-8 h-8 rounded-full bg-violet-600/30 border border-violet-500/30 flex items-center justify-center font-bold text-violet-400 text-xs">{user.name.charAt(0)}</div>}
                           <div className="flex flex-col">
                             <span className="text-xs font-bold text-white leading-tight">{user.name}</span>
                             <span className="text-[10px] text-zinc-500 leading-none">{user.email}</span>
@@ -1687,47 +1698,14 @@ export default function Home() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            setUser(null);
-                            localStorage.removeItem("rant_user");
-                          }}
+                          onClick={signOut}
                           className="text-xs text-red-400 hover:text-red-300 font-semibold cursor-pointer"
                         >
                           Disconnect
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={isAuthenticating}
-                        onClick={() => {
-                          setIsAuthenticating(true);
-                          setTimeout(() => {
-                            const mockUser = { name: "Divyansh", email: "divyansh@rant.ai" };
-                            setUser(mockUser);
-                            localStorage.setItem("rant_user", JSON.stringify(mockUser));
-                            setIsAuthenticating(false);
-                          }, 1000);
-                        }}
-                        className="w-full py-2.5 bg-white/[0.02] hover:bg-white/[0.04] text-white border border-[#ffffff0a] font-semibold rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50"
-                      >
-                        {isAuthenticating ? (
-                          <>
-                            <div className="w-3.5 h-3.5 border-2 border-violet-500 border-t-transparent rounded-full animate-spin"></div>
-                            Connecting to Google...
-                          </>
-                        ) : (
-                          <>
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                              <path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                              <path fill="currentColor" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                              <path fill="currentColor" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                              <path fill="currentColor" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-                            </svg>
-                            Sign in with Google
-                          </>
-                        )}
-                      </button>
+                      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ? <div className="flex justify-center"><GoogleLogin onSuccess={handleGoogleCredential} onError={handleGoogleError} /></div> : <p className="text-xs text-amber-300">Set NEXT_PUBLIC_GOOGLE_CLIENT_ID to enable Google sign-in.</p>
                     )}
                   </div>
 
@@ -1750,7 +1728,7 @@ export default function Home() {
                 <button
                   id="save-settings-btn"
                   type="submit"
-                  className="w-full py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-zinc-200 cursor-pointer shadow-md transition-all"
+                  className="clay-button w-full py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-zinc-200 cursor-pointer shadow-md transition-all"
                 >
                   Save Settings
                 </button>
@@ -1787,7 +1765,7 @@ export default function Home() {
             {/* Description */}
             <div className="space-y-1.5">
               <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Description</span>
-              <p className="text-sm text-zinc-300 leading-relaxed bg-white/[0.01] p-3 rounded-xl border border-[#ffffff04]">
+              <p className="text-sm text-zinc-300 leading-relaxed bg-white/[0.025] p-3 rounded-xl border border-[#ffffff06]">
                 {entityDetails.properties?.description || "No description provided."}
               </p>
             </div>
@@ -1815,11 +1793,11 @@ export default function Home() {
                 <p className="text-xs text-zinc-600">No active structural connections.</p>
               ) : (
                 <div className="space-y-1.5">
-                  {entityDetails.connections.map((conn: any, idx: number) => (
+                  {entityDetails.connections.map((conn: EntityConnection, idx: number) => (
                     <div
                       key={idx}
                       onClick={() => loadEntityDetails(conn.name)}
-                      className="flex items-center justify-between p-2.5 rounded-lg bg-white/[0.01] border border-[#ffffff03] hover:bg-white/[0.03] text-xs transition-all cursor-pointer"
+                      className="flex items-center justify-between p-2.5 rounded-lg bg-white/[0.02] border border-[#ffffff05] hover:bg-white/[0.05] text-xs transition-all cursor-pointer"
                     >
                       <div className="flex items-center gap-2">
                         <span className="text-zinc-500 text-[10px] font-bold">{conn.relation}</span>
@@ -1841,7 +1819,7 @@ export default function Home() {
                 <p className="text-xs text-zinc-600">Never mentioned in raw conversation logs.</p>
               ) : (
                 <div className="space-y-3 relative border-l border-zinc-800 ml-2 pl-4">
-                  {entityDetails.mentions.map((men: any, idx: number) => (
+                  {entityDetails.mentions.map((men: EntityMention, idx: number) => (
                     <div key={idx} className="relative space-y-1">
                       <span className="absolute -left-6 top-1.5 w-3.5 h-3.5 rounded-full bg-[#090a10] border border-zinc-700 flex items-center justify-center">
                         <span className="w-1.5 h-1.5 rounded-full bg-violet-500"></span>
@@ -1850,7 +1828,7 @@ export default function Home() {
                         <span className="text-[10px] text-zinc-500 font-bold">{men.date.split(" ")[0]}</span>
                         <span className="text-[10px] text-zinc-600">Rant #{men.rant_id}</span>
                       </div>
-                      <p className="text-xs text-zinc-400 italic line-clamp-3">"{men.content}"</p>
+                      <p className="text-xs text-zinc-400 italic line-clamp-3">{`"${men.content}"`}</p>
                     </div>
                   ))}
                 </div>
@@ -1862,7 +1840,7 @@ export default function Home() {
 
       {/* 💬 FLOATING AI MEMORY CHAT DRAWER */}
       {isChatOpen && (
-        <div className="fixed inset-y-0 right-0 w-96 bg-[#11131e] border-l border-[#ffffff10] shadow-2xl flex flex-col justify-between z-30 animate-slide-in">
+        <div className="fixed inset-y-0 right-0 w-96 glass-panel border-l border-[#ffffff10] shadow-2xl flex flex-col justify-between z-30 animate-slide-in">
           {/* Header */}
           <div className="p-6 border-b border-[#ffffff0a] flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -1889,8 +1867,8 @@ export default function Home() {
                 <div
                   className={`p-3.5 rounded-2xl text-sm leading-relaxed ${
                     msg.sender === "user"
-                      ? "bg-violet-600 text-white rounded-br-none shadow-md shadow-violet-600/10"
-                      : "bg-white/[0.03] border border-[#ffffff08] text-zinc-200 rounded-bl-none"
+                      ? "bg-gradient-to-br from-violet-600 to-fuchsia-600 text-white rounded-br-none shadow-md shadow-violet-600/10"
+                      : "bg-white/[0.04] border border-[#ffffff0a] text-zinc-200 rounded-bl-none"
                   }`}
                 >
                   {msg.text === "" && msg.sender === "ai" ? (
@@ -1955,7 +1933,7 @@ export default function Home() {
               placeholder="Ask anything about your life..."
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              className="flex-1 px-4 py-3 bg-white/[0.02] border border-[#ffffff0a] rounded-xl outline-none focus:border-violet-500 text-white text-xs"
+              className="flex-1 px-4 py-3 bg-white/[0.03] border border-[#ffffff0a] rounded-xl outline-none focus:border-violet-400 text-white text-xs"
               disabled={isGenerating}
             />
             <button
@@ -1965,7 +1943,7 @@ export default function Home() {
               className={`p-3 rounded-xl flex items-center justify-center transition-all ${
                 !chatInput.trim() || isGenerating
                   ? "bg-zinc-800 text-zinc-600"
-                  : "bg-white text-black hover:bg-zinc-200 cursor-pointer"
+                  : "clay-button bg-white text-black hover:bg-zinc-200 cursor-pointer"
               }`}
             >
               <Send className="w-4 h-4" />
@@ -1977,7 +1955,7 @@ export default function Home() {
       {/* 🎙️ VOICE TRANSCRIPTION CONFIRMATION MODAL */}
       {showTranscriptionModal && latestTranscription && (
         <div className="fixed inset-0 bg-[#00000080] backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="w-full max-w-lg bg-[#0e0f17] border border-[#ffffff0e] rounded-3xl p-6 shadow-2xl space-y-6 relative">
+          <div className="w-full max-w-lg glass-panel border border-[#ffffff0e] rounded-[1.8rem] p-6 shadow-2xl space-y-6 relative soft-reveal">
             <div className="flex items-center gap-3 border-b border-[#ffffff0a] pb-4">
               <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
                 <Mic className="w-5 h-5" />
@@ -1990,7 +1968,7 @@ export default function Home() {
 
             <div className="p-4 bg-white/[0.02] border border-[#ffffff06] rounded-2xl">
               <p className="text-sm text-zinc-300 italic leading-relaxed">
-                "{latestTranscription}"
+                {`"${latestTranscription}"`}
               </p>
             </div>
 
@@ -2006,7 +1984,7 @@ export default function Home() {
                   setShowTranscriptionModal(false);
                   setLatestTranscription(null);
                 }}
-                className="px-5 py-2.5 bg-white text-black font-bold rounded-xl text-xs hover:bg-zinc-200 transition-all cursor-pointer"
+                className="clay-button px-5 py-2.5 bg-white text-black font-bold rounded-xl text-xs hover:bg-zinc-200 transition-all cursor-pointer"
               >
                 Dismiss Review
               </button>
